@@ -52,6 +52,47 @@ function H.tmpdir()
   return dir
 end
 
+--- A process tree with no multiplexer in it: nvim (1000) < bash < init.
+H.plain_chain = {
+  [1000] = { ppid = 500, comm = "nvim" },
+  [500] = { ppid = 400, comm = "bash" },
+  [400] = { ppid = 1, comm = "init" },
+}
+
+--- Make the ancestor walk see `chain` ({ [pid] = { ppid, comm, unreadable? } }, nvim is pid 1000) instead of
+--- the processes the specs really run under (herdr, a terminal, a CI runner): the walk decides whether the
+--- provider is wanted, so a spec that does not fake it depends on where it was started. Returns the list of
+--- /proc files read and a function that undoes it.
+function H.fake_proc(chain)
+  local real_readfile = vim.fn.readfile
+  local reads = {}
+  rawset(vim.fn, "getpid", function()
+    return 1000
+  end)
+  rawset(vim.fn, "readfile", function(path, ...)
+    local pid, file = tostring(path):match("^/proc/(%d+)/(%a+)$")
+    if not pid then
+      return real_readfile(path, ...)
+    end
+    reads[#reads + 1] = path
+    local e = chain[tonumber(pid)]
+    if not e then
+      error("E484: Can't open file " .. path)
+    end
+    if file == "status" then
+      if e.unreadable then
+        error("E484: Can't open file " .. path)
+      end
+      return { "Name:\t" .. e.comm, "PPid:\t" .. e.ppid }
+    end
+    return { e.comm }
+  end)
+  return reads, function()
+    rawset(vim.fn, "readfile", nil)
+    rawset(vim.fn, "getpid", nil)
+  end
+end
+
 function H.cleanup()
   for _, d in ipairs(H._dirs) do
     vim.fn.delete(d, "rf")

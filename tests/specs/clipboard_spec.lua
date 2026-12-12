@@ -14,34 +14,11 @@ describe("xyno_clipboard", function()
   local saved
   local real_osc52
 
-  -- fake ancestor chain: { [pid] = { ppid = n, comm = "x" } }
+  -- fake ancestor chain (see H.fake_proc) for the duration of fn
   local function with_fake_proc(chain, fn)
-    local real_readfile, real_getpid = vim.fn.readfile, vim.fn.getpid
-    local reads = {}
-    rawset(vim.fn, "getpid", function()
-      return 1000
-    end)
-    rawset(vim.fn, "readfile", function(path, ...)
-      local pid, file = tostring(path):match("^/proc/(%d+)/(%a+)$")
-      if not pid then
-        return real_readfile(path, ...)
-      end
-      reads[#reads + 1] = path
-      local e = chain[tonumber(pid)]
-      if not e then
-        error("E484: Can't open file " .. path)
-      end
-      if file == "status" then
-        if e.unreadable then
-          error("E484: Can't open file " .. path)
-        end
-        return { "Name:\t" .. e.comm, "PPid:\t" .. e.ppid }
-      end
-      return { e.comm }
-    end)
+    local reads, undo = H.fake_proc(chain)
     local ok, err = pcall(fn, reads)
-    rawset(vim.fn, "readfile", nil)
-    rawset(vim.fn, "getpid", nil)
+    undo()
     if not ok then
       error(err, 0)
     end
@@ -78,11 +55,7 @@ describe("xyno_clipboard", function()
     return vim.g.clipboard
   end
 
-  local plain_chain = {
-    [1000] = { ppid = 500, comm = "nvim" },
-    [500] = { ppid = 400, comm = "bash" },
-    [400] = { ppid = 1, comm = "init" },
-  }
+  local plain_chain = H.plain_chain
 
   before_each(function()
     saved = { g = vim.g.clipboard, flag = vim.g.xyno_clipboard_osc52 }

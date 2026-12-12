@@ -33,7 +33,7 @@ describe("xyno_clipboard robustness", function()
     "FAP",
     "FFEAT",
   }
-  local saved, real_osc52, real_send, real_notify, sent, msgs, emitted
+  local saved, real_osc52, real_send, real_notify, sent, msgs, emitted, undo_proc
 
   before_each(function()
     saved = { g = vim.g.clipboard, flag = vim.g.xyno_clipboard_osc52 }
@@ -66,6 +66,8 @@ describe("xyno_clipboard robustness", function()
     for _, k in ipairs({ "TMUX", "SSH_TTY", "SSH_CONNECTION", "HERDR_PANE_ID", "DISPLAY", "WAYLAND_DISPLAY" }) do
       vim.env[k] = nil
     end
+    -- the other input of the detection besides the variables above: the processes the specs run under
+    undo_proc = select(2, H.fake_proc(H.plain_chain))
   end)
 
   after_each(function()
@@ -77,6 +79,7 @@ describe("xyno_clipboard robustness", function()
     vim.g.xyno_clipboard_osc52 = saved.flag
     vim.g.clipboard = saved.g
     C.setup() -- defaults again
+    undo_proc()
   end)
 
   --- A tmux that answers from $FSC (set-clipboard), $FAP (allow-passthrough, unset = unsupported), $FFEAT.
@@ -298,15 +301,46 @@ esac
     vim.env.WAYLAND_DISPLAY = "wayland-fake"
     vim.g.clipboard = nil
     C.setup()
+    H.eq({ active = true, reason = "no clipboard tool" }, C.status())
     H.eq("no-tool", C.hint().kind)
     H.eq({ "clip: no tool", "XynoClipboardWarn" }, { C.statusline() })
+    vim.cmd("XynoClipboardStatus")
+    local out = table.concat(msgs, "\n")
+    H.match(out, "no clipboard tool: copy goes to the terminal", true)
+    H.match(out, "install wl-clipboard", true)
   end)
+
+  it("no clipboard tool under herdr: the provider is herdr's, the statusline names the missing wl-copy", function()
+    undo_proc()
+    undo_proc =
+      select(2, H.fake_proc({ [1000] = { ppid = 500, comm = "nvim" }, [500] = { ppid = 1, comm = "herdr-core" } }))
+    vim.env.PATH = H.tmpdir()
+    vim.env.WAYLAND_DISPLAY = "wayland-fake"
+    vim.g.clipboard = nil
+    C.setup()
+    H.eq({ active = true, reason = "herdr ancestor" }, C.status())
+    H.eq("no-wl", C.hint().kind)
+    H.eq({ "clip: no wl-copy", "XynoClipboardWarn" }, { C.statusline() })
+  end)
+
+  --- The report of :checkhealth (Neovim 0.13 writes it after the command returned).
+  local function checkhealth()
+    vim.cmd("silent checkhealth xyno_clipboard")
+    local out
+    H.ok(
+      vim.wait(10000, function()
+        out = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+        return out:find("^=====") ~= nil
+      end, 10),
+      "checkhealth wrote its report"
+    )
+    vim.cmd("bwipeout!")
+    return out
+  end
 
   it(":checkhealth xyno_clipboard reports the tmux problem and its fix", function()
     in_tmux("external", nil, "")
-    vim.cmd("silent checkhealth xyno_clipboard")
-    local out = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
-    vim.cmd("bwipeout!")
+    local out = checkhealth()
     H.match(out, "tmux ignores OSC 52", true)
     H.match(out, "set -g set-clipboard on", true)
     H.match(out, "set-clipboard = external", true)
@@ -314,9 +348,7 @@ esac
 
   it(":checkhealth xyno_clipboard is quiet about tmux when set-clipboard is on", function()
     in_tmux("on", nil, "256,clipboard")
-    vim.cmd("silent checkhealth xyno_clipboard")
-    local out = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
-    vim.cmd("bwipeout!")
+    local out = checkhealth()
     H.match(out, "set-clipboard is on", true)
     H.match(out, "no clipboard problem detected", true)
     H.no_match(out, "ERROR", true)
