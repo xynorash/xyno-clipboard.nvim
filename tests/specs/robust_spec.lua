@@ -323,14 +323,14 @@ esac
     H.eq({ "clip: no wl-copy", "XynoClipboardWarn" }, { C.statusline() })
   end)
 
-  --- The report of :checkhealth (Neovim 0.13 writes it after the command returned).
+  --- The report of :checkhealth: 0.12 writes it during the command, 0.13 after it returned.
   local function checkhealth()
     vim.cmd("silent checkhealth xyno_clipboard")
     local out
     H.ok(
       vim.wait(10000, function()
         out = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
-        return out:find("^=====") ~= nil
+        return out:find("xyno-clipboard", 1, true) ~= nil -- its section (written at once)
       end, 10),
       "checkhealth wrote its report"
     )
