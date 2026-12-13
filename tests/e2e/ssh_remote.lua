@@ -3,14 +3,27 @@
 -- ssh_check.lua generates, because SSH does not forward the environment.
 local repo = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))))
 vim.opt.runtimepath:prepend(repo)
+--- Where the run got to, for a log of a run that did not finish.
+local function trace(what)
+  local f = io.open(_G.XYNO_E2E_OUT .. ".trace", "ab")
+  if f then
+    f:write(("%d %s\n"):format(os.time(), what))
+    f:close()
+  end
+end
+trace("init")
 require("xyno_clipboard").setup()
+trace("setup done")
 
 vim.api.nvim_create_autocmd("VimEnter", {
   once = true,
   callback = function()
+    trace("VimEnter")
     vim.defer_fn(function()
+      trace("yank")
       local ok, err = pcall(vim.fn.setreg, "+", _G.XYNO_E2E_TEXT)
-      require("xyno_clipboard").flush(30000)
+      trace("yanked " .. tostring(ok) .. " " .. tostring(err))
+      trace("flushed " .. tostring(require("xyno_clipboard").flush(30000)))
       local f = assert(io.open(_G.XYNO_E2E_OUT, "wb"))
       f:write(vim.json.encode({
         ok = ok,

@@ -39,6 +39,11 @@ print("ssh exit " .. r.code .. (r.stderr and r.stderr ~= "" and ("; stderr: " ..
 print("remote report: " .. tostring(report))
 local stream = r.stdout or ""
 print(("received %d bytes from the remote terminal"):format(#stream))
+local t = io.open(out .. ".trace", "rb")
+print("remote trace:\n" .. (t and t:read("*a") or "(none)"))
+if t then
+  t:close()
+end
 
 local want = "\27]52;c;" .. vim.base64.encode(text)
 local found = stream:find(want, 1, true) ~= nil
@@ -47,7 +52,9 @@ if not found then
   for seq in stream:gmatch("\27%]%d+;[^\7\27]*") do
     print("OSC seen: " .. vim.inspect(seq:sub(1, 120)))
   end
-  print(vim.inspect(stream:sub(-600)))
+  -- the screen text, without the control sequences
+  local plain = stream:gsub("\27%][^\7\27]*[\7\27]\\?", ""):gsub("\27%[[%d;:?<>=]*[ -/]*[@-~]", " "):gsub("[^\n\32-\126]", "")
+  print("screen text: " .. plain:gsub("  +", " "):sub(-1500))
 end
 assert(report, "the remote nvim wrote no report")
 assert(vim.json.decode(report).provider == "XynoClipboard", "the provider was not installed on the remote side")
