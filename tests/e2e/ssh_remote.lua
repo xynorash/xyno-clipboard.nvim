@@ -21,17 +21,6 @@ vim.api.nvim_create_autocmd("VimEnter", {
     trace("VimEnter")
     vim.defer_fn(function()
       trace("yank")
-      if vim.fn.has("mac") == 1 then -- TEMPORARY
-        for _, cmd in ipairs({ { "pbcopy" }, { "pbpaste" } }) do
-          local t0 = vim.uv.hrtime()
-          local r = vim.system(cmd, { stdin = cmd[1] == "pbcopy" and "x" or nil, timeout = 8000 }):wait(12000)
-          trace(("%s code %s signal %s %.1fs %s"):format(cmd[1], r.code, r.signal, (vim.uv.hrtime() - t0) / 1e9, r.stderr or ""))
-        end
-      end
-      local tick = vim.uv.new_timer()
-      tick:start(3000, 3000, function()
-        trace("pending " .. tostring(require("xyno_clipboard").copy_pending()))
-      end)
       local ok, err = pcall(vim.fn.setreg, "+", _G.XYNO_E2E_TEXT)
       trace("yanked " .. tostring(ok) .. " " .. tostring(err))
       trace("flushed " .. tostring(require("xyno_clipboard").flush(30000)))

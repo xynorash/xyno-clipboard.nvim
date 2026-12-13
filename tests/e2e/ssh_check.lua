@@ -53,7 +53,8 @@ if not found then
     print("OSC seen: " .. vim.inspect(seq:sub(1, 120)))
   end
   -- the screen text, without the control sequences
-  local plain = stream:gsub("\27%][^\7\27]*[\7\27]\\?", ""):gsub("\27%[[%d;:?<>=]*[ -/]*[@-~]", " "):gsub("[^\n\32-\126]", "")
+  local plain =
+    stream:gsub("\27%][^\7\27]*[\7\27]\\?", ""):gsub("\27%[[%d;:?<>=]*[ -/]*[@-~]", " "):gsub("[^\n\32-\126]", "")
   print("screen text: " .. plain:gsub("  +", " "):sub(-1500))
 end
 assert(report, "the remote nvim wrote no report")
