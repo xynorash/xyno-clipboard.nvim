@@ -158,10 +158,10 @@ describe("a macOS host (pretended on Linux)", function()
     H.eq(2, #rec.emitted)
     H.eq(1, #msgs)
     H.match(msgs[1], "pbcopy failed", true)
-    H.match(msgs[1], "only reached your terminal", true)
+    H.match(msgs[1], "went to your terminal", true)
     -- a longer line ends in "Press ENTER" in a plain Neovim and holds up the session (seen over SSH on
     -- macos-latest, where pbcopy cannot reach the pasteboard)
-    H.ok(vim.api.nvim_strwidth(msgs[1]) <= 79, msgs[1])
+    H.ok(vim.api.nvim_strwidth(msgs[1]) <= vim.v.echospace, msgs[1])
   end)
 
   it("never replaces your own vim.g.clipboard", function()

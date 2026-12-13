@@ -276,8 +276,10 @@ local function wl_run_next()
       wlq.busy = false
       local lost = "\nThe yank was not copied to the " .. job.where .. " clipboard."
       if job.brief and (spawn_err or timed_out or code ~= 0) then
-        local why = spawn_err and "did not start" or timed_out and "timed out" or ("failed (exit %d)"):format(code)
-        notify_once(job.tool, ("%s %s: %s"):format(job.tool, why, job.brief))
+        local why = spawn_err and "did not start" or timed_out and "timed out" or "failed"
+        local msg = ("%s %s; %s"):format(job.tool, why, job.brief)
+        -- never longer than the command line can show without a "Press ENTER" prompt
+        notify_once(job.tool, vim.fn.strcharpart(msg, 0, vim.v.echospace - #"xyno-clipboard: "))
       elseif spawn_err then
         notify_once(job.tool, ("%s could not start: %s%s"):format(job.tool, spawn_err, lost))
       elseif timed_out then
@@ -520,7 +522,7 @@ function M.setup(opts)
         job.tool, job.where, job.timeout = host.tool, host.where, 10000 -- a first PowerShell start is slow
         -- A remote host may have no clipboard to reach (pbcopy fails in some SSH sessions): with OSC 52 the
         -- yank is where it was wanted. One short line, never a press-ENTER prompt.
-        job.brief = opts.osc52 and vim.g.xyno_clipboard_osc52 ~= false and "the yank only reached your terminal"
+        job.brief = opts.osc52 and vim.g.xyno_clipboard_osc52 ~= false and "the yank went to your terminal"
           or "the yank was not copied"
         local session = ext
         job.done = function(ok)
