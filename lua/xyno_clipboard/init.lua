@@ -1,9 +1,10 @@
 -- Clipboard for sessions whose yanks may need to reach another machine:
 -- every copy is emitted as OSC 52 (inside tmux this becomes a tmux buffer,
--- rebroadcast to every attached client, local or SSH). Paste prefers the
--- local Wayland clipboard when one is available, so content copied in other
--- apps remains pasteable; without a display, paste is an OSC 52 query that
--- tmux (or the terminal) answers.
+-- rebroadcast to every attached client, local or SSH), and also goes to the
+-- clipboard of the machine Neovim runs on (wl-copy on Linux Wayland, pbcopy on
+-- macOS, win32yank or clip.exe on Windows). Paste reads that host clipboard;
+-- on Linux without a display it is an OSC 52 query that tmux (or the terminal)
+-- answers, on macOS and Windows it never is (the last yank instead).
 local M = {}
 
 local state = { active = false, reason = nil, skipped = nil }
@@ -232,7 +233,7 @@ local function emit_passthrough(register, text)
   end
 end
 
--- ---------------------------------------------------------------- wl-copy (asynchronous, ordered)
+-- ---------------------------------------------------------------- the host copy tool (asynchronous, ordered)
 
 -- A copy used to run `wl-copy` with vim.fn.system(): every yank blocked until wl-copy exited AND its stdout
 -- pipe closed, and wl-copy forks a daemon that keeps serving the selection. A stuck compositor froze the
@@ -273,23 +274,16 @@ local function wl_run_next()
     local err = vim.trim(table.concat(errbuf))
     vim.schedule(function()
       wlq.busy = false
+      local lost = "\nThe yank was not copied to the " .. job.where .. " clipboard."
       if spawn_err then
-        notify_once(
-          "wl-copy",
-          ("wl-copy could not start: %s\nThe yank was not copied to the Wayland clipboard."):format(spawn_err)
-        )
+        notify_once(job.tool, ("%s could not start: %s%s"):format(job.tool, spawn_err, lost))
       elseif timed_out then
-        notify_once(
-          "wl-copy",
-          ("wl-copy did not finish within %d ms and was killed.\nThe yank was not copied to the Wayland clipboard."):format(
-            WL_TIMEOUT_MS
-          )
-        )
+        notify_once(job.tool, ("%s did not finish within %d ms and was killed.%s"):format(job.tool, job.timeout, lost))
       elseif code ~= 0 then
-        notify_once(
-          "wl-copy",
-          ("wl-copy failed (exit %d): %s\nThe yank was not copied to the Wayland clipboard."):format(code, err)
-        )
+        notify_once(job.tool, ("%s failed (exit %d): %s%s"):format(job.tool, code, err, lost))
+      end
+      if job.done then
+        job.done(not (spawn_err or timed_out or code ~= 0))
       end
       wl_run_next()
     end)
@@ -299,7 +293,8 @@ local function wl_run_next()
   handle, spawn_err = uv.spawn(job.cmd[1], {
     args = vim.list_slice(job.cmd, 2),
     stdio = { stdin, nil, stderr },
-    detached = true, -- the selection-serving daemon must outlive nvim and never share its process group
+    detached = job.detached, -- wl-copy's selection daemon must outlive nvim and never share its process group
+    hide = true, -- Windows: no console window
   }, function(code, signal)
     finish(code, signal)
   end)
@@ -313,7 +308,7 @@ local function wl_run_next()
     end
   end)
   -- the exit callback fires when the process exits, NOT when the daemon it forked closes our pipes
-  timer:start(WL_TIMEOUT_MS, 0, function()
+  timer:start(job.timeout, 0, function()
     if not finished then
       timed_out = true
       pcall(handle.kill, handle, "sigkill")
@@ -330,13 +325,76 @@ local function wl_run_next()
   end)
 end
 
-local function wl_enqueue(cmd, lines)
+--- @param job { cmd: string[], input: string, tool: string, where: string, timeout?: integer, detached?: boolean,
+---   done?: fun(ok: boolean) }
+local function enqueue(job)
   if #wlq.items >= WL_QUEUE_MAX then
     table.remove(wlq.items, 1) -- a wedged clipboard must not grow memory without bound: drop the oldest
   end
-  local input = table.concat(lines, "\n") -- the same bytes vim.fn.system(cmd, lines) wrote
-  wlq.items[#wlq.items + 1] = { cmd = cmd, input = input }
+  job.timeout = job.timeout or WL_TIMEOUT_MS
+  wlq.items[#wlq.items + 1] = job
   wl_run_next()
+end
+
+-- ---------------------------------------------------------------- macOS / Windows host clipboard
+
+--- "linux", "macos", "windows" or "other".
+local function platform()
+  if vim.fn.has("win32") == 1 then
+    return "windows"
+  elseif vim.fn.has("mac") == 1 then
+    return "macos"
+  end
+  return vim.fn.has("linux") == 1 and "linux" or "other"
+end
+
+local POWERSHELL = { "powershell", "-NoProfile", "-NoLogo", "-NonInteractive", "-Command" }
+
+--- The clipboard of a macOS or Windows host: how to write `lines` to it and how to read it back.
+--- @return { tool: string, where: string, copy: (fun(lines: string[]): table), paste: string[] }?
+local function host_tool(os_name)
+  local function exe(n)
+    return vim.fn.executable(n) == 1
+  end
+  if os_name == "macos" then
+    if not (exe("pbcopy") and exe("pbpaste")) then
+      return nil
+    end
+    -- (the same environment Neovim's own provider gives them: UTF-8 whatever the session's locale says)
+    local env = { "env", "-u", "LC_ALL", "LC_CTYPE=UTF-8" }
+    return {
+      tool = "pbcopy",
+      where = "macOS",
+      copy = function(lines)
+        return { cmd = vim.list_extend(vim.list_slice(env), { "pbcopy" }), input = table.concat(lines, "\n") }
+      end,
+      paste = vim.list_extend(vim.list_slice(env), { "pbpaste" }),
+    }
+  end
+  if exe("win32yank.exe") then
+    return {
+      tool = "win32yank",
+      where = "Windows",
+      copy = function(lines)
+        return { cmd = { "win32yank.exe", "-i", "--crlf" }, input = table.concat(lines, "\n") }
+      end,
+      paste = { "win32yank.exe", "-o", "--lf" },
+    }
+  end
+  if exe("clip") and exe("powershell") then
+    local paste = vim.list_slice(POWERSHELL)
+    paste[#paste + 1] = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Console]::Out.Write((Get-Clipboard -Raw))"
+    return {
+      tool = "clip.exe",
+      where = "Windows",
+      copy = function(lines)
+        -- clip.exe reads the console code page unless the input says it is UTF-16 (the byte-order mark)
+        local text = table.concat(lines, "\r\n")
+        return { cmd = { "clip" }, input = "\255\254" .. vim.iconv(text, "utf-8", "utf-16le") }
+      end,
+      paste = paste,
+    }
+  end
 end
 
 --- Wait (at most `timeout` ms, default 1500) until every queued wl-copy has finished. Paste calls it so
@@ -395,15 +453,25 @@ function M.setup(opts)
     end, { desc = "Show whether xyno-clipboard installed its provider" })
   end
 
-  -- Linux only: the herdr detection walks /proc, and OSC 52 paste would replace
-  -- the native providers (win32yank, pbcopy) with a query many terminals never answer.
-  if vim.fn.has("linux") ~= 1 then
-    state.skipped = "not Linux"
+  local os_name = platform()
+  if os_name == "other" then
+    state.skipped = "not Linux, macOS or Windows"
+    return
+  end
+  -- macOS and Windows: only a session that may be watched from another machine needs more than Neovim's own
+  -- providers (pbcopy, win32yank, clip.exe), and a provider the user set stays
+  if os_name ~= "linux" and vim.g.clipboard ~= nil then
+    state.skipped = "vim.g.clipboard is set by the user"
     return
   end
 
-  local reason = require("xyno_clipboard.detect").reason()
+  -- (the herdr ancestor walk reads /proc: Linux only; elsewhere the variables decide)
+  local reason = require("xyno_clipboard.detect").reason(os_name == "linux")
   local fallback = false
+  if not reason and os_name ~= "linux" then
+    state.skipped = "no tmux, ssh or herdr session detected"
+    return
+  end
   if not reason then
     -- A plain local session normally has Neovim's own providers. When none of them can
     -- work (no wl-clipboard, xclip or xsel) every yank used to vanish silently: copy via
@@ -420,7 +488,9 @@ function M.setup(opts)
   end
 
   local osc52 = require("vim.ui.clipboard.osc52")
-  local has_wayland = vim.env.WAYLAND_DISPLAY ~= nil
+  local host = os_name ~= "linux" and host_tool(os_name) or nil
+  local has_wayland = os_name == "linux"
+    and vim.env.WAYLAND_DISPLAY ~= nil
     and vim.fn.executable("wl-copy") == 1
     and vim.fn.executable("wl-paste") == 1
 
@@ -432,7 +502,7 @@ function M.setup(opts)
     local emit = osc52.copy(register)
 
     return function(lines, regtype)
-      if fallback then
+      if fallback or os_name ~= "linux" then
         last[register] = { lines, regtype or "v" }
       end
       if has_wayland then
@@ -440,7 +510,16 @@ function M.setup(opts)
         if register == "*" then
           cmd[#cmd + 1] = "--primary"
         end
-        wl_enqueue(cmd, lines)
+        -- the same bytes vim.fn.system(cmd, lines) wrote
+        enqueue({ cmd = cmd, input = table.concat(lines, "\n"), tool = "wl-copy", where = "Wayland", detached = true })
+      elseif host then
+        local job = host.copy(lines)
+        job.tool, job.where, job.timeout = host.tool, host.where, 10000 -- a first PowerShell start is slow
+        local session = ext
+        job.done = function(ok)
+          session.host_failed = not ok -- then paste must not hand out what was there before this yank
+        end
+        enqueue(job)
       end
 
       if opts.osc52 and vim.g.xyno_clipboard_osc52 ~= false then
@@ -483,6 +562,22 @@ function M.setup(opts)
         return last[register]
       end
     end
+    if os_name ~= "linux" then
+      -- the host clipboard; the last yank when it cannot be read. Never an OSC 52 query: most terminals on
+      -- these machines do not answer, and Neovim waits up to 10 s for the answer
+      return function()
+        M.flush(10000)
+        if host then
+          local ok, r = pcall(function()
+            return vim.system(host.paste, { text = false }):wait(10000)
+          end)
+          if ok and r.code == 0 and not ext.host_failed then
+            return vim.split((r.stdout:gsub("\r\n", "\n")), "\n", { plain = true })
+          end
+        end
+        return last[register]
+      end
+    end
     if not has_wayland then
       return osc52.paste(register)
     end
@@ -507,7 +602,8 @@ function M.setup(opts)
   }
   reload_provider()
   state.active, state.reason = true, reason
-  ext.fallback, ext.has_wayland = fallback, has_wayland
+  ext.fallback, ext.has_wayland, ext.host = fallback, has_wayland, host ~= nil
+  ext.linux = os_name == "linux"
   refresh_tmux()
   vim.api.nvim_create_autocmd("VimLeavePre", {
     group = group,
@@ -526,7 +622,7 @@ function M.setup(opts)
           .. ". :checkhealth provider shows what Neovim found."
       )
     end)
-  elseif not has_wayland and vim.env.WAYLAND_DISPLAY ~= nil then
+  elseif os_name == "linux" and not has_wayland and vim.env.WAYLAND_DISPLAY ~= nil then
     vim.schedule(function()
       notify_once(
         "no-wl",
@@ -539,11 +635,11 @@ function M.setup(opts)
 end
 
 --- Whether a yank reaches the system clipboard without OSC 52: a local Wayland session with wl-copy / wl-paste
---- (the provider runs wl-copy on every yank). Then OSC 52 is only a bonus, and a tmux that drops it is no
+--- (the provider runs wl-copy on every yank), or a macOS / Windows host. Then OSC 52 is only a bonus, and a tmux that drops it is no
 --- problem worth a permanent warning; over SSH the clipboard that matters is the local one, so it counts
 --- as remote.
 local function local_native()
-  return ext.has_wayland == true and vim.env.SSH_TTY == nil and vim.env.SSH_CONNECTION == nil
+  return (ext.has_wayland == true or ext.host == true) and vim.env.SSH_TTY == nil and vim.env.SSH_CONNECTION == nil
 end
 
 --- The most important thing that keeps a copy from working as expected, or nil:
@@ -574,7 +670,7 @@ function M.hint()
       fix = "add `set -g set-clipboard on` (or `set -g allow-passthrough on`) to tmux.conf and reload it",
     }
   end
-  if not ext.has_wayland and vim.env.WAYLAND_DISPLAY ~= nil then
+  if ext.linux and not ext.has_wayland and vim.env.WAYLAND_DISPLAY ~= nil then
     return {
       kind = "no-wl",
       level = "warn",

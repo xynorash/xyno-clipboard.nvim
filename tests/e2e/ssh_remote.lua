@@ -1,0 +1,34 @@
+-- Run by tests/e2e/ssh_check.lua INSIDE an SSH session (nvim --clean -u <this file>): load the plugin, yank,
+-- say what happened in a file, quit. XYNO_E2E_OUT and XYNO_E2E_TEXT are written into the small wrapper
+-- ssh_check.lua generates, because SSH does not forward the environment.
+local repo = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))))
+vim.opt.runtimepath:prepend(repo)
+require("xyno_clipboard").setup()
+
+vim.api.nvim_create_autocmd("VimEnter", {
+  once = true,
+  callback = function()
+    vim.defer_fn(function()
+      local ok, err = pcall(vim.fn.setreg, "+", _G.XYNO_E2E_TEXT)
+      require("xyno_clipboard").flush(30000)
+      local f = assert(io.open(_G.XYNO_E2E_OUT, "wb"))
+      f:write(vim.json.encode({
+        ok = ok,
+        err = tostring(err),
+        status = require("xyno_clipboard").status(),
+        provider = vim.g.clipboard and vim.g.clipboard.name,
+        uis = #vim.api.nvim_list_uis(),
+        env = {
+          SSH_TTY = vim.env.SSH_TTY,
+          SSH_CONNECTION = vim.env.SSH_CONNECTION,
+          SSH_CLIENT = vim.env.SSH_CLIENT,
+        },
+        messages = vim.api.nvim_exec2("messages", { output = true }).output,
+      }))
+      f:close()
+      vim.defer_fn(function()
+        vim.cmd("qa!")
+      end, 1500)
+    end, 1500)
+  end,
+})

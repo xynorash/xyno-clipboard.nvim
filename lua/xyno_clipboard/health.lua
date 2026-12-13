@@ -11,12 +11,26 @@ function M.check()
   else
     h.error("Neovim 0.12 or newer is required")
   end
+  local st = c.status()
   if vim.fn.has("linux") ~= 1 then
-    h.info("not Linux: the provider is never installed here (by design)")
+    if st.active then
+      h.ok(
+        "provider active ("
+          .. st.reason
+          .. "): a yank goes to this machine's clipboard and, as OSC 52, to the terminal you sit at"
+      )
+      h.info("your terminal must allow OSC 52 clipboard writes (Neovim cannot detect this)")
+    else
+      h.info("provider not installed: " .. (st.skipped or "setup() has not run"))
+      h.info("a local session uses Neovim's own provider; over SSH, tmux or herdr this one adds OSC 52")
+    end
+    local hint = c.hint()
+    if hint then
+      h.warn(hint.text, { hint.fix })
+    end
     return
   end
 
-  local st = c.status()
   if st.active then
     h.ok("provider active (" .. st.reason .. ")")
   else
