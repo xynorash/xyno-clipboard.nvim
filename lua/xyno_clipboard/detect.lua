@@ -39,14 +39,15 @@ end
 --- Returns the reason the provider is wanted ("TMUX", "SSH_TTY",
 --- "SSH_CONNECTION", "HERDR_PANE_ID", "herdr ancestor") or nil.
 --- Ordered cheapest-first so the /proc walk (16 process-file reads) only
---- runs when no env var has already decided the answer.
-function M.reason()
+--- runs when no env var has already decided the answer. `walk = false`: the
+--- variables only (there is no /proc on macOS and Windows).
+function M.reason(walk)
   for _, var in ipairs({ "TMUX", "SSH_TTY", "SSH_CONNECTION", "HERDR_PANE_ID" }) do
     if vim.env[var] ~= nil then
       return var
     end
   end
-  if ancestor_process_named("herdr") then
+  if walk ~= false and ancestor_process_named("herdr") then
     return "herdr ancestor"
   end
 end

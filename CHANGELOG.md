@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- macOS and Windows: in a remote session (SSH, tmux, herdr) a yank reaches the terminal you sit at (OSC 52) as well as the host's clipboard; before, nothing was installed there. Paste never queries the terminal. An unreachable host clipboard is one short notice. CI runs the specs and a real-SSH end-to-end check on Linux, macOS and Windows.
 - The Wayland copy no longer blocks the editor: `wl-copy` runs in the background (stdin written asynchronously, killed after 3 s, a failure reported once), queued so quick yanks arrive in order; paste and `VimLeavePre` wait (bounded) for the queue (`flush()`, `copy_pending()`). Before, every yank waited for `wl-copy` and its stdout pipe, so a stuck compositor froze nvim (a spec with a fake `wl-copy` that sleeps 30 s blocked a yank for the full 60 s test timeout).
 - tmux DCS passthrough chunks are cut on ESC-pair-safe boundaries (a cut between the two ESCs of a doubled ESC broke the sequence); the "drop" route's re-check is asynchronous and shares its tmux queries with `query_tmux()`.
 - Tests: 41 (was 33).

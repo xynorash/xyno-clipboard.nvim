@@ -2,34 +2,116 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, probe/windows-misc]
   pull_request:
 
 permissions:
   contents: read
 
+env:
+  NVIM_VERSION: v0.12.5
+
 jobs:
   specs:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    env:
-      NVIM_VERSION: v0.12.5
-      NVIM_SHA256: bce0f56eda1f1b1db6eee8f4133d7a38813ea07933837dd1777411ca384c6875
+    name: specs (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: nvim-linux-x86_64.tar.gz
+            sha256: bce0f56eda1f1b1db6eee8f4133d7a38813ea07933837dd1777411ca384c6875
+          - os: macos-latest
+            asset: nvim-macos-arm64.tar.gz
+            sha256: 65fb000099e47ca1b762584c484cc833f40e30851a0ec450d4174e16317c1f9b
+          - os: windows-latest
+            asset: nvim-win64.zip
+            sha256: de8625ba8cf65ebf40eb80a388ba1ec8e9c15b30218821e2c639119b05920de1
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
 
-      - name: Install Neovim 0.12
+      - name: Install Neovim (pinned, checksum verified)
+        if: runner.os != 'Windows'
+        env:
+          ASSET: ${{ matrix.asset }}
+          SHA256: ${{ matrix.sha256 }}
         run: |
-          curl -fsSL -o nvim.tar.gz "https://github.com/neovim/neovim/releases/download/${NVIM_VERSION}/nvim-linux-x86_64.tar.gz"
-          echo "${NVIM_SHA256}  nvim.tar.gz" | sha256sum -c -
+          curl -fsSL -o nvim.tar.gz "https://github.com/neovim/neovim/releases/download/${NVIM_VERSION}/${ASSET}"
+          echo "${SHA256}  nvim.tar.gz" | shasum -a 256 -c -
           mkdir -p "$HOME/nvim"
           tar -xzf nvim.tar.gz -C "$HOME/nvim" --strip-components=1
+          rm nvim.tar.gz
           echo "$HOME/nvim/bin" >> "$GITHUB_PATH"
+
+      - name: Install Neovim (pinned, checksum verified)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          ASSET: ${{ matrix.asset }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP $env:ASSET
+          Invoke-WebRequest -Uri "https://github.com/neovim/neovim/releases/download/$env:NVIM_VERSION/$env:ASSET" -OutFile $zip
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+          if ($hash -ne $env:SHA256.ToUpper()) { throw "sha256 mismatch: $hash" }
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'nvim')
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:RUNNER_TEMP 'nvim\nvim-win64\bin')
 
       - name: Specs
         run: nvim -l tests/run.lua
 
       - name: Help tags build
-        run: nvim --headless -u NONE -c 'helptags doc' -c 'qa!'
+        run: nvim --headless -u NONE -c "helptags doc" -c "qa!"
+
+      # "a yank over SSH reaches your terminal", for real: an sshd on this machine, nvim on the far side of
+      # an ssh connection to it, and the OSC 52 sequence in the bytes ssh hands back
+      - name: Start an SSH server (this user, a high port)
+        if: runner.os != 'Windows'
+        run: |
+          d="$RUNNER_TEMP/sshd"
+          mkdir -p "$d"
+          ssh-keygen -q -t ed25519 -N '' -f "$d/host_key"
+          ssh-keygen -q -t ed25519 -N '' -f "$d/user_key"
+          cp "$d/user_key.pub" "$d/authorized_keys"
+          printf '%s\n' "Port 2222" "ListenAddress 127.0.0.1" "HostKey $d/host_key" "AuthorizedKeysFile $d/authorized_keys" \
+            "PidFile $d/sshd.pid" "StrictModes no" "UsePAM no" "PasswordAuthentication no" > "$d/sshd_config"
+          if [ "$RUNNER_OS" = Linux ]; then sudo mkdir -p /run/sshd; fi
+          /usr/sbin/sshd -f "$d/sshd_config" -E "$d/sshd.log"
+          echo "SSH_E2E_ARGS=-p 2222 -i $d/user_key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $(whoami)@127.0.0.1" >> "$GITHUB_ENV"
+
+      - name: A key for the Windows OpenSSH server
+        if: runner.os == 'Windows'
+        shell: bash # (PowerShell passes -N '""' to ssh-keygen as a passphrase of two quote characters)
+        run: ssh-keygen -q -t ed25519 -N '' -f "$(cygpath -u "$RUNNER_TEMP")/user_key"
+
+      - name: Start the Windows OpenSSH server
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
+            Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+          }
+          $key = Join-Path $env:RUNNER_TEMP 'user_key'
+          Start-Service sshd
+          $auth = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
+          Copy-Item "$key.pub" $auth -Force
+          icacls $auth /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null
+          $args = "-i $($key -replace '\\','/') -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL $env:USERNAME@127.0.0.1"
+          Add-Content -Path $env:GITHUB_ENV -Value "SSH_E2E_ARGS=$args"
+
+      - name: A yank over SSH reaches this side as OSC 52
+        shell: bash
+        run: nvim -l tests/e2e/ssh_check.lua $SSH_E2E_ARGS
+
+      - name: SSH server log
+        if: failure() && runner.os != 'Windows'
+        run: tail -n 60 "$RUNNER_TEMP/sshd/sshd.log" || true
+
+      - name: SSH server log (Windows)
+        if: failure() && runner.os == 'Windows'
+        shell: pwsh
+        run: Get-WinEvent -LogName OpenSSH/Operational -MaxEvents 30 | Format-List TimeCreated, Message
