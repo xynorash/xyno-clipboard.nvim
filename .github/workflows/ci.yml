@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, probe/windows-misc]
+    branches: [main]
   pull_request:
 
 permissions:
