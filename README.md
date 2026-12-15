@@ -1,6 +1,6 @@
 # xyno-clipboard.nvim
 
-A Neovim clipboard provider for sessions whose yanks must reach another machine: tmux, SSH and herdr panes get OSC 52 copy, with sensible detection and no change anywhere else.
+A Neovim clipboard provider for sessions whose yanks must reach another machine: tmux, SSH and herdr panes get OSC 52 copy, on Linux, macOS and Windows, with sensible detection and no change anywhere else.
 
 ## Why
 
@@ -9,7 +9,7 @@ I work in tmux over SSH a lot. The default clipboard detection picks nothing use
 ## Requirements
 
 - Neovim 0.12+
-- Linux (see Platforms)
+- Linux, macOS or Windows (see Platforms)
 - Optional: `wl-copy` and `wl-paste` with `WAYLAND_DISPLAY` set
 
 ## Install (lazy.nvim)
@@ -80,8 +80,9 @@ The provider is installed only when `$TMUX`, `$SSH_TTY`, `$SSH_CONNECTION` or `$
 
 ## Platforms
 
-- Linux: covered by the specs in this repository (`nvim -l tests/run.lua`, 42 tests, including three that run real tmux servers; they skip without tmux). The fake `wl-copy` flow is covered by stubs here and by xynovim's `clipboard-e2e` spec.
-- Windows and macOS: Linux only by design. `setup()` returns early without installing anything. In xynovim's own CI this module was skipped on both, so nothing about it is demonstrated there.
+- Linux: everything above.
+- macOS and Windows: Neovim's own providers serve a local session, so the plugin installs nothing there unless `$TMUX`, `$SSH_TTY`, `$SSH_CONNECTION` or `$HERDR_PANE_ID` is set, and never over your own `vim.g.clipboard`. In such a session a yank goes to the host's clipboard (`pbcopy`; `win32yank`, else `clip.exe` fed UTF-16 so non-ASCII text survives) **and** out as OSC 52, with the same tmux routing and size limit as on Linux. Paste reads the host clipboard (`pbpaste`, `win32yank`, PowerShell) and never sends an OSC 52 query; when the host clipboard cannot be read, or the last copy to it failed, it returns the last yank. `pbcopy` fails in some SSH sessions (seen on a GitHub macOS runner): the yank still reaches your terminal and one short notice says so. Your terminal must allow OSC 52 writes.
+- CI runs the specs on all three and, on each, yanks inside a real SSH session (the system `sshd`; the OpenSSH server on Windows) and looks for the OSC 52 sequence in the bytes that arrive on the near side (`tests/e2e/ssh_check.lua`).
 
 ## Extracted from xynovim
 

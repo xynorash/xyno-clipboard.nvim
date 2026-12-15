@@ -17,14 +17,15 @@ CONTENTS                                                *xyno-clipboard-contents
 
 xyno-clipboard installs a |g:clipboard| provider when Neovim runs inside tmux,
 an SSH session or a herdr pane: every copy is emitted as OSC 52, so the yank
-reaches the machine you sit at. Outside such a session it does nothing and the
-default provider detection stays untouched.
+reaches the machine you sit at, and also goes to the clipboard of the machine
+Neovim runs on. Outside such a session it does nothing and the default provider
+detection stays untouched.
 
 ==============================================================================
 2. Requirements                                         *xyno-clipboard-requirements*
 
   - Neovim 0.12 or newer (uses `vim.ui.clipboard.osc52`).
-  - Linux. On other systems setup() returns without installing anything.
+  - Linux, macOS or Windows.
   - Optional: `wl-copy` and `wl-paste` plus a `WAYLAND_DISPLAY`, so that
     content copied in other applications stays pasteable.
 
@@ -107,7 +108,16 @@ under the name `XynoClipboard`.
 ==============================================================================
 8. Platforms                                              *xyno-clipboard-platforms*
 
-Linux: covered by the specs in this repository. Windows and macOS: setup()
-returns early by design; nothing is installed and nothing is tested there.
+macOS and Windows: the provider is installed only in a remote session ($TMUX,
+$SSH_TTY, $SSH_CONNECTION, $HERDR_PANE_ID) and only when you have no
+|g:clipboard| of your own. A yank goes to the host's clipboard (pbcopy;
+win32yank, else clip.exe fed UTF-16) and out as OSC 52. Paste reads the host
+clipboard and never queries the terminal: when the host clipboard cannot be
+read or the last copy to it failed, it returns the last yank. pbcopy fails in
+some SSH sessions (no access to the pasteboard); the yank still reaches your
+terminal, and one short notice says so.
+
+CI runs the specs on Linux, macOS and Windows and, on each, yanks inside a real
+SSH session and looks for the OSC 52 sequence on the near side.
 
  vim:tw=78:ts=8:ft=help:norl:
